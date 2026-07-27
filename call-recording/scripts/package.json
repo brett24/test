@@ -1,0 +1,14 @@
+{
+  "name": "hotworx-call-recording-scripts",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "sweep": "node reconcile-sweep.mjs"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0"
+  }
+}
