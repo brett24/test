@@ -29,15 +29,82 @@ for training and to measure "human touch" quality. Texas-only operations
 | Path | What |
 | --- | --- |
 | `migrations/001_call_recording_schema.sql` | `phone_extensions`, `call_logs`, `call_transcripts`, helpers, RLS |
+| `migrations/002_add_hq_studio.sql` | Adds `HQ` (owners/corporate) to the `studio_code` enum |
 | `scripts/reconcile-sweep.mjs` | Nightly reconciliation sweep (Node 20+, `@supabase/supabase-js` only) |
+| `scripts/sync-extensions.mjs` | Syncs phone.com extensions → `phone_extensions` via naming convention |
+| `scripts/lib/phonecom.mjs` | Shared auth + retry helpers for the scripts |
 
 ## Setup
 
-1. Apply the migration to the Supabase project.
+1. Apply the migrations (001, then 002) to the Supabase project.
 2. Create a **private** Storage bucket `call-recordings`.
-3. Populate `phone_extensions` (extension_id → studio + staff). Unmapped
-   extensions still ingest, with `studio_code` null, for ops to fix.
+3. Set up extensions and populate `phone_extensions` — see the next section.
+   Unmapped extensions still ingest, with `studio_code` null, for ops to fix.
 4. `cd scripts && npm install`.
+
+## Extension & staff setup
+
+Roster: per studio, one front-desk ring group, one manager, and 2–3 TSAs; plus
+six owners under the corporate `HQ` bucket (migration 002). If an owner is
+really tied to one studio, name them under that studio instead — the
+convention below handles both.
+
+Suggested numbering (first digit = studio; attribution depends only on the
+extension *names*, so the numbers are just for sanity):
+
+| Studio | Front desk | Manager | TSAs |
+| --- | --- | --- | --- |
+| SO | 100 | 101 | 111–113 |
+| AH | 200 | 201 | 211–213 |
+| LC | 300 | 301 | 311–313 |
+| PO | 400 | 401 | 411–413 |
+| LO | 500 | 501 | 511–513 |
+| SB | 600 | 601 | 611–613 |
+| Owners (HQ) | — | — | 901–906 |
+
+In the phone.com control panel:
+
+1. Create one extension per person plus one DESK group per studio
+   (≈ 6 desk + 6 managers + 12–18 TSAs + 6 owners = ~30–36 seats; phone.com
+   bills per user/extension, so check the plan tier first).
+2. Name every extension to the convention `"<STUDIO> <ROLE> - <Name>"` —
+   `SO MGR - Jane Doe`, `AH TSA - Kayla Smith`, `LC DESK`,
+   `HQ OWNER - Pat Rivera`. Roles: `MGR`, `TSA`, `OWNER`, `DESK`.
+3. Enable all-call recording on **every** extension — including the DESK ring
+   groups and owner extensions (recording is not API-settable, so this is the
+   one manual step that silently breaks coverage if skipped for a new hire).
+4. Set each extension's outbound caller ID to its studio's main number so
+   members always see one consistent number per studio.
+5. Route each studio's main number to its DESK ring group (manager + TSAs).
+6. Install the phone.com app on every staff phone and make it policy that
+   member calls go through the app — that closes the personal-cell coverage
+   hole for outbound.
+
+Then populate the table from the API:
+
+```sh
+node sync-extensions.mjs --dry-run   # preview what would be written
+node sync-extensions.mjs
+```
+
+The sync upserts every convention-named extension, lists any that don't match
+(rename in the control panel, re-run), and deactivates rows whose extension no
+longer exists on phone.com (offboarding — historical call_logs keep their FK).
+Re-run after any staff change, or cron it just before the nightly sweep.
+
+**Verify ring-group attribution before trusting per-TSA inbound stats**: place
+a test call to a studio main number, answer it from a TSA extension, and check
+which extension the CDR reports. If phone.com attributes the call to the DESK
+group rather than the answering person, studio-level attribution still works
+(DESK rows carry the studio) but person-level inbound attribution needs the
+call-leg detail. Outbound attribution is always person-level.
+
+Manual alternative if renaming extensions is undesirable — insert rows by hand:
+
+```sql
+insert into phone_extensions (extension_id, extension_number, studio_code, staff_name, staff_role)
+values ('123456', '101', 'SO', 'Jane Doe', 'manager');
+```
 
 ## Running the sweep
 
